@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# gx-media: put an image or GIF in this repo and print the Markdown that shows it on GitHub.
+#
+#   gx-media add    <issue|pr|misc> <number|topic> <file> <name> [--alt TEXT] [--replace]
+#   gx-media attach <issue|pr> <number> <file> <name> [--alt TEXT] [--replace]
+#   gx-media list   [issue|pr|misc] [number|topic]
+#
+# add     copies <file> to issues/<n>/, pulls/<n>/ or misc/<topic>/ as <name>.<ext>, commits, pushes, and prints the
+#         Markdown image line.
+# attach  does the same, then replaces the line `<!-- image: <name> -->` in that issue's or PR's body on GitHub
+#         with the Markdown image line.
+#
+# <name> is what the picture shows, in 2 to 8 lowercase words joined by hyphens (fade-out-after-cast,
+# tarutaru-sits-on-chair), never an id, date or hash. The extension comes from the file.
+set -euo pipefail
+
+OWNER=AkadenTK
+REPO="$OWNER/GordianXI-media"
+UPSTREAM="${GX_UPSTREAM:-jimmy58663/GordianXI}"
+BRANCH=main
+GIT_NAME=Akaden
+GIT_EMAIL=akaden.ffxi@gmail.com
+MAX_BYTES=$((10 * 1024 * 1024))
+
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+
+die() { echo "gx-media: $*" >&2; exit 1; }
+usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-1}"; }
+
+# Every GitHub call and push uses the AkadenTK token, whatever account gh has active and whatever the global git
+# credential helper holds.
+TOKEN="$(gh auth token --user "$OWNER" 2>/dev/null)" || die "gh has no token for $OWNER (gh auth login)"
+export GH_TOKEN="$TOKEN"
+[ "$(gh api user --jq .login)" = "$OWNER" ] || die "the $OWNER token logs in as someone else"
+
+g() {
+  git -C "$ROOT" -c user.name="$GIT_NAME" -c user.email="$GIT_EMAIL" \
+    -c credential.helper= -c "credential.helper=!f(){ echo username=x-access-token; echo password=$TOKEN; }; f" "$@"
+}
+
+check_repo() {
+  local url; url="$(git -C "$ROOT" remote get-url origin)"
+  case "$url" in
+    https://github.com/$REPO.git|https://github.com/$REPO) ;;
+    *) die "origin is $url, not https://github.com/$REPO" ;;
+  esac
+}
+
+dir_for() { # kind id
+  case "$1" in
+    issue) [[ "$2" =~ ^[1-9][0-9]*$ ]] || die "issue number '$2' is not a number"; echo "issues/$2" ;;
+    pr)    [[ "$2" =~ ^[1-9][0-9]*$ ]] || die "PR number '$2' is not a number"; echo "pulls/$2" ;;
+    misc)  [[ "$2" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || die "misc topic '$2' must be lowercase-hyphenated"; echo "misc/$2" ;;
+    *) die "kind must be issue, pr or misc" ;;
+  esac
+}
+
+check_name() {
+  local n="$1" w
+  [[ "$n" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+){1,7}$ ]] ||
+    die "name '$n': 2 to 8 lowercase words joined by hyphens, starting with a letter"
+  IFS=- read -ra words <<<"$n"
+  for w in "${words[@]}"; do
+    [[ "$w" =~ ^[0-9]{3,}$ ]] && die "name '$n' has a number in it ('$w'): name what the picture shows"
+    [[ ${#w} -ge 7 && "$w" =~ ^[0-9a-f]+$ && "$w" =~ [0-9] ]] && die "name '$n' has a hash in it ('$w')"
+  done
+  case "$n" in image-*|screenshot-*|evidence-*|pic-*|gif-*|*-image|*-screenshot)
+    die "name '$n': say what it shows, not that it is an image" ;;
+  esac
+}
+
+ext_for() {
+  local mime; mime="$(file -b --mime-type "$1")"
+  case "$mime" in
+    image/png) echo png ;; image/gif) echo gif ;; image/jpeg) echo jpg ;; image/webp) echo webp ;;
+    *) die "$1 is $mime; only PNG, GIF, JPEG and WebP" ;;
+  esac
+}
+
+alt_from() { echo "${1//-/ }" | sed 's/^./\U&/'; }
+
+add() {
+  local kind="$1" id="$2" src="$3" name="$4" alt="$5" replace="$6"
+  [ -f "$src" ] || die "no file $src"
+  check_name "$name"
+  local dir ext size rel url
+  dir="$(dir_for "$kind" "$id")"
+  ext="$(ext_for "$src")"
+  rel="$dir/$name.$ext"
+
+  exec 9>"$ROOT/.git/gx-media.lock"; flock 9
+  check_repo
+  if g ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+    g pull -q --rebase origin "$BRANCH"
+  fi
+  if [ -e "$ROOT/$rel" ] && [ "$replace" != 1 ]; then die "$rel exists; pick another name or pass --replace"; fi
+  local other; other="$(ls "$ROOT/$dir/$name".* 2>/dev/null | grep -v "/$name\.$ext\$" || true)"
+  [ -z "$other" ] || die "$other has the same name; pick another name"
+
+  mkdir -p "$ROOT/$dir"
+  case "$ext" in
+    png|jpg|webp) magick "$src" -strip "$ROOT/$rel" ;;   # drop text chunks, EXIF and timestamps
+    gif) cp "$src" "$ROOT/$rel" ;;                        # re-encoding would change the frames
+  esac
+  size="$(stat -c %s "$ROOT/$rel")"
+  [ "$size" -le "$MAX_BYTES" ] || { rm -f "$ROOT/$rel"; die "$rel is $((size / 1024)) KB; keep it under 10 MB"; }
+
+  g add "$rel"
+  g commit -q -m "Add $rel"
+  local i
+  for i in 1 2 3; do
+    g push -q origin "HEAD:$BRANCH" && break
+    [ "$i" = 3 ] && die "push failed three times"
+    g pull -q --rebase origin "$BRANCH"
+  done
+  url="https://raw.githubusercontent.com/$REPO/$BRANCH/$rel"
+  [ -n "$alt" ] || alt="$(alt_from "$name")"
+  MD="![$alt]($url)"
+}
+
+attach() {
+  local kind="$1" id="$2" name="$4"
+  [ "$kind" = misc ] && die "attach takes issue or pr"
+  local marker="<!-- image: $name -->" body new
+  body="$(gh "$kind" view "$id" --repo "$UPSTREAM" --json body --jq .body)"
+  grep -qF -- "$marker" <<<"$body" || die "#$id has no line '$marker'; nothing uploaded"
+  add "$@"
+  new="$(MARKER="$marker" MD="$MD" python3 -c 'import os,sys; b=sys.stdin.read(); sys.stdout.write(b.replace(os.environ["MARKER"], os.environ["MD"], 1))' <<<"$body")"
+  gh "$kind" edit "$id" --repo "$UPSTREAM" --body "$new" >/dev/null
+  echo "Put $name into $UPSTREAM#$id"
+}
+
+list() {
+  local base=.
+  if [ $# -ge 2 ]; then base="$(dir_for "$1" "$2")"; elif [ $# -eq 1 ]; then
+    case "$1" in issue) base=issues ;; pr) base=pulls ;; misc) base=misc ;; *) die "kind must be issue, pr or misc" ;; esac
+  fi
+  g pull -q --rebase origin "$BRANCH" 2>/dev/null || true
+  (cd "$ROOT" && find "$base" -type f \( -name '*.png' -o -name '*.gif' -o -name '*.jpg' -o -name '*.webp' \) | sed 's|^\./||' | sort |
+    while read -r f; do echo "$f  https://raw.githubusercontent.com/$REPO/$BRANCH/$f"; done)
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  add|attach)
+    [ $# -ge 4 ] || usage
+    kind="$1" id="$2" src="$3" name="$4"; shift 4
+    alt="" replace=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --alt) alt="${2:?--alt needs text}"; shift 2 ;;
+        --replace) replace=1; shift ;;
+        *) die "unknown option $1" ;;
+      esac
+    done
+    src="$(readlink -f "$src")"
+    if [ "$cmd" = add ]; then add "$kind" "$id" "$src" "$name" "$alt" "$replace"; echo "$MD"
+    else attach "$kind" "$id" "$src" "$name" "$alt" "$replace"; echo "$MD"; fi ;;
+  list) list "$@" ;;
+  -h|--help|help) usage 0 ;;
+  *) usage ;;
+esac
