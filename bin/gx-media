@@ -16,7 +16,7 @@ set -euo pipefail
 
 OWNER=AkadenTK
 REPO="$OWNER/GordianXI-media"
-UPSTREAM="${GX_UPSTREAM:-jimmy58663/GordianXI}"
+UPSTREAM="${GX_UPSTREAM:-GordianXI/GordianXI}"
 BRANCH=main
 GIT_NAME=Akaden
 GIT_EMAIL=akaden.ffxi@gmail.com

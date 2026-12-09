@@ -1,6 +1,6 @@
 # GordianXI media
 
-Images and GIFs shown in [GordianXI](https://github.com/jimmy58663/GordianXI) issues and pull requests. Nothing here
+Images and GIFs shown in [GordianXI](https://github.com/GordianXI/GordianXI) issues and pull requests. Nothing here
 is code; each file is linked from one issue or PR body.
 
 ## Layout
@@ -11,7 +11,7 @@ is code; each file is linked from one issue or PR body.
 | `pulls/<number>/` | images for GordianXI pull request `#<number>` |
 | `misc/<topic>/` | images not tied to one issue or PR (docs, discussions) |
 
-Numbers are those of `jimmy58663/GordianXI`.
+Numbers are those of `GordianXI/GordianXI`.
 
 ## Names
 
